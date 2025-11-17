@@ -6,6 +6,7 @@ local Steps = 1
 local Successful_Bid = {}
 local Bid_Class = {}
 local Bids = {}
+local RGO_Factor  = 1
 local Occurence_Table = {
 	Accident = 0.05,
 	Surplus = 0.2,
@@ -32,7 +33,7 @@ local function PickEvents()
 end
 
 local function GetSupply()
-	local Supply = 500
+	local Supply = 500 +(50*(1+RGO_Factor))
 	local Boost_Modifier = {
 		Accident = 0.1;
 		Surplus = 1.1;
@@ -51,7 +52,7 @@ local UsedNameNumStr = {}
 function GetUniquenumstr()
 	local UniqueID = math.random(0, 99999)
 	if not table.find(UsedNameNumStr, UniqueID) then
-		table.insert(UniqueID)
+		table.insert(UsedNameNumStr, UniqueID)
 		return tostring(UniqueID)
 	else
 		return GetUniquenumstr()
@@ -86,7 +87,6 @@ Company_Class:new("Pierre-Chou")
 
 
 
-
 function Bid_Class:new(Bidder: Instance, Demand: number, AskingPrice: number)
 	local Bid = {
 		["Bidder"] = Bidder;
@@ -102,10 +102,10 @@ function MakeBid(Company, Offered_Price)
 	--refresh old bid from active bid if there is any
 	local RandomDemand_Mod = math.random(0,5)
 	local RandomAskingPrice_Mod = math.random(0,5)
-	if Company["Bid"][1] then
+	if #Company["Bid"] > 1 then
 		Company["Bid"][1]["Demand"] = 500+(50*RandomDemand_Mod)
 		Company["Bid"][1]["Asking Price"] = Offered_Price+(0.1*RandomAskingPrice_Mod)
-	else
+	elseif #Company["Bid"] == 0 then
 		local Bid = Bid_Class:new(Company, 500+(50*RandomDemand_Mod), Offered_Price+(0.1*RandomAskingPrice_Mod))
 		table.insert(Bid["Bidder"]["Bid"], Bid)
 		table.insert(Bids, Bid)
@@ -119,7 +119,8 @@ function Bid_Class:Resolve(Bid)
 		Supply -= Bid["Demand"]
 		table.remove(Bid["Bidder"]["Bid"], 1) --remove from company's listed bid
 		table.insert(Successful_Bid, Bid)
-	else
+		table.remove(Bids, table.find(Bids, Bid))
+	elseif Supply < Bid["Demand"] then
 		--if there is not enough supply to complete the bid
 		Bid["Demand"] -= Supply
 		local Part_Success_Bid = Bid_Class:new(Bid["Bidder"]["Bid"], Supply, Bid["Asking Price"])
@@ -143,12 +144,19 @@ function Company_Class:Tick(Company, Offered_Price) --tick the timers
 end 
 
 local function MainLoop(Price)
+	if Supply == 0 then
+		RGO_Factor += 1
+	else
+		RGO_Factor -= 1
+	end
+	print(Bids)
 	Supply += GetSupply()
-	if Steps == 99999 then
+	print("Steps:" ,Steps, "Price:", Price, "Supply:", Supply, "RGO_LEV:", RGO_Factor)
+	if Steps == 1000 then
 		print(Price)
 		return Price
 	end
-	print("Steps:" ,Steps, "Price:", Price)
+
 	if Steps%2 == 1 then
 
 	elseif Steps%2 == 0 then
