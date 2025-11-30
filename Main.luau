@@ -1,52 +1,51 @@
-local SortAlgorithm = require(game.ServerScriptService.Library.SortingAlgorithms)
-local MarketModule = require(game.ServerScriptService.Market)
+-- Simulation Setup
 local Def_Price = 1
 local Steps = 1
 local Successful_Bid = {}
- local Bids = {}
+local Bids = MarketModule:GetAllBids() -- Ensure local ref matches module ref
 local RGO_Factor  = 1
-local RGO_Fund = 10000 --10k start
+local RGO_Fund = 10000 
+local ConsecutiveSurplus = 0
+local ConsecutiveShortage = 0
 
 local Iron_Farm = {
 	RGO_Factor = 1,
 	RGO_Fund = 10000,
-	Supply = 0,
-	RGO_Cost_Per_LVL = 75
+	Supply = 0
 }
 
--- Create companies without passing the Companies table
---MarketModule.CompanyClass:New("Black Ludwell")
---MarketModule.CompanyClass:New("Long-Hair Kladweiss")
---MarketModule.CompanyClass:New("Galatir")
---MarketModule.CompanyClass:New("Pierre-Chou")
---MarketModule.CompanyClass:New("Test_Cannot_Afford", nil, 200)
---MarketModule.CompanyClass:New("Test_Wealthy", nil, 1000)
-
-for i=1, 100 do
+for i=1, 250 do
 	MarketModule.CompanyClass:New()
 end
-local Bids = MarketModule:GetAllBids()
 local Companies = MarketModule:GetAllCompanies()
-local Bankrupt_Companies = MarketModule:GetBankrupts()
 
-local function PickEvents(t, _a, _b)
-	return
-		_a
-		and (_a > 0
-			and -math.random(_a)
-			or _a < 0
-			and (select(2, next(t, _b)) >= -_a
-				and next(t, _b)
-				or PickEvents(t, _a + select(2, next(t, _b)), next(t, _b)))
-			or (next(t, _b)
-				and select(2, next(t, _b)) + PickEvents(t, 0, next(t, _b))
-				or 0))
-		or PickEvents(t, PickEvents(t, PickEvents(t, 0)))
+local Occurence_Table = {
+	Accident = 0.05,
+	Surplus = 0.2,
+	Decline = 0.2,
+	Nothing = 0.35,
+	Boom = 0.05
+}
+
+local function PickEvents()
+	local Weight = 0
+	for Event_Name, Chance in pairs(Occurence_Table) do
+		Weight += (Chance*100)
+	end
+	local ranNumber = math.random(1, Weight)
+	Weight = 0
+
+	for Event_Name, Chance in pairs(Occurence_Table) do
+		Weight += (Chance*100)
+		if Weight >= ranNumber then
+			return Event_Name
+		end
+	end
 end
 
 local function GetSupply()
 	if RGO_Factor >= 25 then
-		RGO_Factor = 25 --max size
+		RGO_Factor = 25 
 	elseif RGO_Factor <= 0 then
 		RGO_Factor = 1
 	end
@@ -58,87 +57,107 @@ local function GetSupply()
 		Nothing = 1;
 		Boom = 2
 	}
-	Supply *= Boost_Modifier[PickEvents({Accident = 5 ,Surplus = 20 ,Decline = 20, Nothing = 35, Boom = 5})]
+	local Boost = PickEvents() or 1
+	Supply *= Boost_Modifier[Boost]
 	return Supply
 end
 
-local function MainLoop(MarketPrice: number)
-	local TotalDemand = 0
-	local TotalBline_Demand = 0
-	local NewPriceParam = 0
-	Iron_Farm.RGO_Fund -= RGO_Factor*50
-	Iron_Farm.Supply = GetSupply() --Always reset supply to this
-	local BottomLine = Iron_Farm.RGO_Cost_Per_LVL*Iron_Farm.RGO_Factor/Iron_Farm.Supply
-	
-	print("Step:", Steps, "Price:", MarketPrice, "RGO_LEV", Iron_Farm.RGO_Factor, "Supply", Iron_Farm.Supply, "CompanyCount", #Companies)
-	if Steps == 1000 then
-		print(MarketPrice)
-		print(MarketModule:Debug_GetBankrupts())
-		print(Companies)
-		return MarketPrice
-	end
+local function MainLoop(Bottom_Line_Price)
+    local TotalDemand = 0
+    
+    -- VISUALIZATION: Print Supply and Fund to verify the fix
+    if Steps % 10 == 0 then 
+        print("Step:", Steps, "Price:", string.format("%.2f", Bottom_Line_Price), 
+              "RGO_LEV", RGO_Factor, "Supply:", math.floor(Iron_Farm.Supply), 
+              "Fund:", math.floor(Iron_Farm.RGO_Fund)) -- Added Fund tracking
+    end
 
-	if Steps%2 == 1 then
+    -- 1. PRODUCTION
+    -- Deduct running costs from the REAL fund
+    Iron_Farm.RGO_Fund -= RGO_Factor*50 
+    Iron_Farm.Supply += GetSupply()
+    
+    if Steps == 1000 then
+        print("Final Price:", Bottom_Line_Price)
+        return Bottom_Line_Price
+    end
 
-	elseif Steps%2 == 0 then
-		--print(Companies[1].Capital)
-		for i=1, #Companies do
-			Companies[i]:Tick(MarketPrice)
-		end
-	end
-	
-	
-	
-	if Bids[1] then
-		for i=1, #Bids do
-			TotalDemand += Bids[i].Demand
-		end
+    -- 2. COMPANY ACTIONS
+    for i=1, #Companies do
+        Companies[i]:Tick(Bottom_Line_Price)
+    end
+    
+    -- 3. MARKET RESOLUTION
+    if Bids[1] then
+        for i=1, #Bids do
+            TotalDemand += Bids[i].Demand
+        end
 
-		local SortedBids = table.clone(SortAlgorithm:Mergesort(Bids))
-		
-		for i=1, #SortedBids do
-			if Iron_Farm.Supply > 0 then
-				SortedBids[i]:Resolve(Iron_Farm, Successful_Bid)
-			else
-				break
-			end
-		end
-		
-		
-		if Iron_Farm.Supply > 0 then
-			print("******************************************")
-			print("There was a remaining supply worth:", Iron_Farm.Supply*BottomLine)
-			print("******************************************")
-			NewPriceParam = MarketPrice
-		else
-			if Iron_Farm.RGO_Fund >= 5000 then
-				Iron_Farm.RGO_Factor += 1
-				Iron_Farm.RGO_Fund -= 5000
-			end
+        local SortedBids = table.clone(SortAlgorithm:Mergesort(Bids))
+        
+        for i=1, #SortedBids do
+            if Iron_Farm.Supply > 0 then
+                SortedBids[i]:Resolve(Iron_Farm, Successful_Bid)
+            else
+                break
+            end
+        end
+        
+        -- MARKET ADJUSTMENT LOGIC
+        if Iron_Farm.Supply > 0 then
+            -- SURPLUS LOGIC
+            ConsecutiveShortage = 0 
+            ConsecutiveSurplus += 1 
 
-			local AvgPaid = 0
-			--print("******************************************")
-			--print("Step:", Steps)
-			for i=1, #Successful_Bid do
-				print(Successful_Bid[i].Bidder.Name, "Paid Per Unit", Successful_Bid[i].AskingPrice, "For", Successful_Bid[i].Demand)
-				AvgPaid += Successful_Bid[i].AskingPrice
-			end
-			AvgPaid /= #Successful_Bid
-			Successful_Bid = {}
-			--print("******************************************")
-			NewPriceParam = AvgPaid
-		end
-	else
-		NewPriceParam = MarketPrice
-	end
-	for i=1, #Bankrupt_Companies do
-		table.remove(Companies, table.find(Companies, Bankrupt_Companies[i]))
-	end
-	table.clear(Bankrupt_Companies)
-	Steps += 1
-	return MainLoop(NewPriceParam)
+            if ConsecutiveSurplus >= 5 then
+                RGO_Factor -= 1
+                if RGO_Factor < 1 then RGO_Factor = 1 end
+                ConsecutiveSurplus = 0 
+                print("--- Market Correction: Downsizing Mine ---")
+            end
+
+            local RandomAskingPrice_Mod = math.random(1,3)
+            local Ideal_Price = Bottom_Line_Price - (0.05 * RandomAskingPrice_Mod) 
+            if Ideal_Price <= 0.1 then Ideal_Price = 0.1 end
+
+            Iron_Farm.Supply = 0 
+            Steps += 1
+            return MainLoop(Ideal_Price)
+        else
+            -- SOLD OUT LOGIC
+            ConsecutiveSurplus = 0 
+            ConsecutiveShortage += 1
+            
+            -- FIX: Check Iron_Farm.RGO_Fund (The Real Wallet), not RGO_Fund
+            if Iron_Farm.RGO_Fund >= 5000 and ConsecutiveShortage >= 5 then
+                RGO_Factor += 1
+                Iron_Farm.RGO_Fund -= 5000 -- Deduct from Real Wallet
+                ConsecutiveShortage = 0
+                print("+++ Market Boom: Expanding Mine (Lv " .. RGO_Factor .. ") +++")
+            end
+
+            local AvgPaid = 0
+            if #Successful_Bid > 0 then
+                for i=1, #Successful_Bid do
+                    AvgPaid += Successful_Bid[i].AskingPrice
+                end
+                AvgPaid /= #Successful_Bid
+            else
+                AvgPaid = Bottom_Line_Price 
+            end
+
+            Successful_Bid = {}
+            Steps += 1
+            return MainLoop(AvgPaid)
+        end
+    else
+        -- NO BIDS LOGIC
+        Steps += 1
+        local Decay = Bottom_Line_Price * 0.95 
+        if Decay < 0.1 then Decay = 0.1 end
+        Iron_Farm.Supply = 0 
+        return MainLoop(Decay)
+    end
 end
 
-local FinalPrice = MainLoop(5)
-
---print(type(FinalPrice), typeof(FinalPrice), FinalPrice)
+local FinalPrice = MainLoop(Def_Price)
