@@ -1,34 +1,8 @@
 local MarketModule = {}
 
-local function PickEvents(t, _a, _b)
-	return
-		_a
-		and (_a > 0
-			and -math.random(_a)
-			or _a < 0
-			and (select(2, next(t, _b)) >= -_a
-				and next(t, _b)
-				or PickEvents(t, _a + select(2, next(t, _b)), next(t, _b)))
-			or (next(t, _b)
-				and select(2, next(t, _b)) + PickEvents(t, 0, next(t, _b))
-				or 0))
-		or PickEvents(t, PickEvents(t, PickEvents(t, 0)))
-end
-
-local function SellPrice()
-	local Boost_Modifier = {
-		Accident = 0.1;
-		Surplus = 1.1;
-		Decline = 0.9;
-		Nothing = 1;
-		Boom = 2
-	}
-	return 100 * Boost_Modifier[PickEvents({Accident = 5, Surplus = 20, Decline = 20, Nothing = 35, Boom = 5})]
-end
-
 -- Bid Class
 local Bid = {}
-local Bids = {} --used for collecting bid classes
+local Bids = {} 
 Bid.__index = Bid
 
 function Bid:New(Bidder, Demand, AskingPrice)
@@ -39,18 +13,23 @@ function Bid:New(Bidder, Demand, AskingPrice)
 	return self
 end
 
-function Bid:Resolve(RGO_OP: {}, Successful_Bid: {})
+function Bid:Resolve(RGO_OP, Successful_Bid)
 	if RGO_OP.Supply - self.Demand > 0 then
 		RGO_OP.Supply -= self.Demand
 		RGO_OP.RGO_Fund += self.Demand*self.AskingPrice
 		self.Bidder.Resource += self.Demand
 		self.Bidder.Capital -= self.Demand * self.AskingPrice
+		
 		-- Remove bid from company's bid list
 		local bidIndex = table.find(self.Bidder.Bids, self)
 		if bidIndex then
 			table.remove(self.Bidder.Bids, bidIndex)
 		end
+		
+		-- Update company's average cost per unit
+		self.Bidder.AvgCostPerUnit = self.AskingPrice
 		table.insert(Successful_Bid, self)
+		
 		-- Remove from global bids list
 		local globalBidIndex = table.find(Bids, self)
 		if globalBidIndex then
@@ -61,7 +40,10 @@ function Bid:Resolve(RGO_OP: {}, Successful_Bid: {})
 		RGO_OP.RGO_Fund += self.Demand*self.AskingPrice
 		self.Bidder.Resource += RGO_OP.Supply
 		self.Bidder.Capital -= RGO_OP.Supply * self.AskingPrice
+		
 		local Part_Success_Bid = Bid:New(self.Bidder, RGO_OP.Supply, self.AskingPrice)
+		-- Update company's average cost per unit for partial fulfillment
+		self.Bidder.AvgCostPerUnit = self.AskingPrice
 		table.insert(Successful_Bid, Part_Success_Bid)
 		RGO_OP.Supply = 0
 	end
@@ -72,8 +54,6 @@ local Company = {}
 Company.__index = Company
 
 local AllCompanies = {}
-local Bankrupt_Companies = {}
-local Bankrupt_Collector = {}
 local UsedNameNumStr = {}
 
 local function GetUniquenumstr()
@@ -100,47 +80,52 @@ function Company:New(Name, Attitude, Capital)
 	self.Capital = Capital or 1000
 	self.ProductionLevel = 1
 	self.FinishedProduct = 0
-	self.Foundation = 0
+	self.AvgCostPerUnit = 1 -- Default to avoid nil math
 
 	table.insert(AllCompanies, self)
 	return self
 end
 
 function Company:Refine()
-	if self.Resource >= 50 then
-		self.Resource -= 50
+	-- CHANGED: Lowered from 50 to 5 to ensure profitability
+	-- Logic: 5 Cost vs 6 Revenue = Profit. 50 Cost vs 6 Revenue = Bankruptcy.
+	if self.Resource >= 5 then
+		self.Resource -= 5
 		self.FinishedProduct += 1
 	end
 end
 
-function Company:Bankrupt()
-	table.remove(AllCompanies, table.find(AllCompanies, self))
-end
-
 function Company:Sell()
-	local SellPrice = SellPrice()
-	self.Capital += self.FinishedProduct * (SellPrice + SellPrice*(self.Foundation/100))
+	-- Sell finished goods at 6x the average cost per unit of raw materials
+	-- Ensure we don't multiply by 0 if they haven't bought anything yet
+	local BaseCost = self.AvgCostPerUnit
+	if BaseCost <= 0 then BaseCost = 1 end
+	
+	local RevenuePerProduct = BaseCost * 6 -- 6x markup on cost
+	self.Capital += self.FinishedProduct * RevenuePerProduct
 	self.FinishedProduct = 0
 end
 
-function Company:DecidePrice(Need, MarketPrice, Importance_Modifier)
-	local Upperline = 65/150*0.9 --can only pay 90% of manufacturing cost to keep profit
-	if MarketPrice + MarketPrice*0.5 <= Upperline then
-		return MarketPrice + (MarketPrice/10) * Importance_Modifier
-	else
-		return Upperline
-	end
-end
-
-function Company:MakeBid(Offered_Price, Importance_Modifier)
+function Company:MakeBid(Offered_Price, Initial_Mod)
 	local RandomDemand_Mod = math.random(0, 3)
+	local PriceToBid = Offered_Price + (0.1 * Initial_Mod)
+	
+	-- Calculate how much they can afford at this price
+	local MaxAffordable = math.floor(self.Capital / PriceToBid)
+	
+	-- Cap demand at what they want, OR what they can afford
+	local FinalDemand = math.min(500 + 50 * RandomDemand_Mod, MaxAffordable)
+
+	-- Don't bid if demand is 0 (can't afford anything)
+	if FinalDemand <= 0 then return end
+
 	if #self.Bids > 0 then
 		-- Update existing bid
-		self.Bids[1].Demand = 500 + 50 * RandomDemand_Mod
-		self.Bids[1].AskingPrice = self:DecidePrice(500 + 50 * RandomDemand_Mod, Offered_Price, Importance_Modifier)
+		self.Bids[1].Demand = FinalDemand
+		self.Bids[1].AskingPrice = PriceToBid
 	else
 		-- Create new bid
-		local newBid = Bid:New(self, 500 + (50 * RandomDemand_Mod), self:DecidePrice(500 + 50 * RandomDemand_Mod, Offered_Price, Importance_Modifier))
+		local newBid = Bid:New(self, FinalDemand, PriceToBid)
 		table.insert(self.Bids, newBid)
 		table.insert(Bids, newBid)
 	end
@@ -148,20 +133,24 @@ end
 
 function Company:Tick(Offered_Price)
 	Offered_Price = Offered_Price or 1
-	if self.Capital <= 0 then
-		if self.Foundation >= 35 then
-			self.Capital = 500 + 500 * 3 * self.Foundation/100
-			self.Foundation = 0
-		else
-			table.insert(Bankrupt_Companies, self)
-			table.insert(Bankrupt_Collector, self)
-		end
+	
+	-- 1. BAILOUT CHECK (New!)
+	-- If a company is stuck with no money and no assets, give them a restart grant
+	-- This prevents the "0.10 flatline" if they do go broke.
+	if self.Capital < 1 and self.Resource < 5 and self.FinishedProduct == 0 then
+		self.Capital = 500 -- Bailout grant
+	end
+
+	-- 2. Work
+	if self.FinishedProduct > 0 then
+		self:Sell()
 	end
 	if self.Resource > 0 then
 		self:Refine()
-	elseif self.FinishedProduct > 0 then
-		self:Sell()
-	else
+	end
+
+	-- 3. Buy
+	if self.Resource < 20 then -- Lowered buffer slightly to match new refine rate
 		if self.Attitude == "Satiated" then
 			if self.ConditionTimers.SatiatedFor >= 3 then
 				self.Attitude = "Normal"
@@ -173,12 +162,10 @@ function Company:Tick(Offered_Price)
 			local Desperation_Modifier = math.random(2,5)
 			self:MakeBid(Offered_Price, Desperation_Modifier)
 		else
-			local Desperation_Modifier = math.random(-2,2)
+			local Desperation_Modifier = math.random(0,2)
 			self:MakeBid(Offered_Price, Desperation_Modifier)
 		end
 	end
-	self.Capital -= 50
-	self.Foundation += 1
 end
 
 -- Module functions
@@ -190,27 +177,6 @@ function MarketModule:GetAllBids()
 	return Bids
 end
 
-function MarketModule:GetBankrupts()
-	return Bankrupt_Companies
-end
-
-function MarketModule:Debug_GetBankrupts()
-	return Bankrupt_Collector
-end
-
-function MarketModule:ClearAll_Companies()
-	for i = #AllCompanies, 1, -1 do
-		table.remove(AllCompanies, i)
-	end
-end
-
-function MarketModule:ClearAll_Bids()
-	for i = #Bids, 1, -1 do
-		table.remove(Bids, i)
-	end
-end
-
--- Return the classes and functions
 MarketModule.BidClass = Bid
 MarketModule.CompanyClass = Company
 
