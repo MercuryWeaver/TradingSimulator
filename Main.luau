@@ -1,3 +1,5 @@
+1.0.3v
+
 local SortAlgorithm = require(game.ServerScriptService.Library.SortingAlgorithms)
 local MarketModule = require(game.ServerScriptService.Market)
 local Def_Price = 1
@@ -22,7 +24,7 @@ local Iron_Farm = {
 --MarketModule.CompanyClass:New("Test_Cannot_Afford", nil, 200)
 --MarketModule.CompanyClass:New("Test_Wealthy", nil, 1000)
 
-for i=1, 100 do
+for i=1, 3 do
 	MarketModule.CompanyClass:New()
 end
 local Bids = MarketModule:GetAllBids()
@@ -44,22 +46,27 @@ local function PickEvents(t, _a, _b)
 		or PickEvents(t, PickEvents(t, PickEvents(t, 0)))
 end
 
-local function GetSupply()
+local function ResourceOperation(Event_Mod)
+	if Iron_Farm.RGO_Fund <= 0 then
+		Iron_Farm.Supply = 0
+		return 0
+	end
+	
 	if RGO_Factor >= 25 then
 		RGO_Factor = 25 --max size
 	elseif RGO_Factor <= 0 then
 		RGO_Factor = 1
 	end
-	local Supply = 300 +(50*(1+RGO_Factor))
 	local Boost_Modifier = {
-		Accident = 0.1;
-		Surplus = 1.1;
-		Decline = 0.9;
+		Accident = 0.75;
+		Surplus = 1.05;
+		Decline = 0.95;
 		Nothing = 1;
-		Boom = 2
+		Boom = 1.35
 	}
-	Supply *= Boost_Modifier[PickEvents({Accident = 5 ,Surplus = 20 ,Decline = 20, Nothing = 35, Boom = 5})]
-	return Supply
+	Iron_Farm.Supply = (300 + (25*(1+RGO_Factor))*Boost_Modifier[PickEvents({Accident = 5 ,Surplus = 20 ,Decline = 20, Nothing = 35, Boom = 5})])*Event_Mod
+	Iron_Farm.RGO_Fund -= Iron_Farm.RGO_Cost_Per_LVL*Iron_Farm.RGO_Factor
+	return Iron_Farm.RGO_Cost_Per_LVL*Iron_Farm.RGO_Factor/Iron_Farm.Supply * 1.1 --at all times atleast get 10% profit
 end
 
 local function CalculateMarketPrice()
@@ -82,39 +89,63 @@ local function CalculateTotalDemand()
 	end
 end
 
+local function RemoveBelowBottomLine(BottomLine: number)
+	for i=#Bids, 1, -1 do
+		if Bids[i].AskingPrice < BottomLine then
+			table.remove(Bids, i)
+		end
+	end
+end
+local Event_Index
 local function MainLoop(MarketPrice: number)
-	local NewPriceParam = 0
-	Iron_Farm.RGO_Fund -= RGO_Factor*50
-	Iron_Farm.Supply = GetSupply() --Always reset supply to this
-	local BottomLine = Iron_Farm.RGO_Cost_Per_LVL*Iron_Farm.RGO_Factor/Iron_Farm.Supply
+	if Steps%10 == 0 or Steps == 1 then
+		local Long_Boost_Modifier = {
+			Decline = 0.65,
+			Boom = 1.9,
+			Surplus = 1.15,
+			Stagnate = 0.95
+		}
+		Event_Index = PickEvents({Decline = 30, Boom = 100, Surplus = 39, Stagnate = 50})
+		print("***Market has entered:", Event_Index.."***")
+		Event_Index = Long_Boost_Modifier[Event_Index]
+	end
 	
-	print("Step:", Steps, "Price:", MarketPrice, "RGO_LEV", Iron_Farm.RGO_Factor, "Supply", Iron_Farm.Supply, "CompanyCount", #Companies)
-	if Steps == 1000 then
+	local NewPriceParam = 0
+	local BottomLine = ResourceOperation(Event_Index or 1)
+
+	print("Step:", Steps, "Price:", MarketPrice, "RGO_LEV", Iron_Farm.RGO_Factor, "Supply", Iron_Farm.Supply, "CompanyCount", #Companies,"Bids:", #Bids, "BottomL:", BottomLine)
+	print("Step:", Steps, "BottomL:", BottomLine)
+	if Steps == 750 then
 		print(MarketPrice)
 		print(MarketModule:Debug_GetBankrupts())
 		print(Companies)
 		return MarketPrice
 	end
-
-	if Steps%2 == 1 then
-
-	elseif Steps%2 == 0 then
-		--print(Companies[1].Capital)
-		for i=1, #Companies do
-			Companies[i]:Tick(MarketPrice)
-		end
+	
+	if Iron_Farm.RGO_Fund <= 0 then
+		print("RGO went bankrupt on Step:", Steps)
+		return MarketPrice
 	end
+	
+	for i=1, #Companies do
+		Companies[i]:Tick(MarketPrice)
+	end
+
 	
 	if Iron_Farm.Supply > 0 then
-		print("******************************************")
-		print("There was a remaining supply worth:", Iron_Farm.Supply*BottomLine)
-		print("******************************************")
+		print("***Remaining Supply Worth:", Iron_Farm.Supply*BottomLine, "N_Supply:", Iron_Farm.Supply.."***")
+		if Iron_Farm.RGO_Factor > 1 then
+			Iron_Farm.RGO_Factor -= 1
+			Iron_Farm.RGO_Fund += Iron_Farm.RGO_Cost_Per_LVL*0.9
+		end
 		NewPriceParam = MarketPrice
 	end
 	
-	if not Bids[1] then
+	if Bids[1] == nil then
 		NewPriceParam = MarketPrice
 	else
+		RemoveBelowBottomLine(BottomLine)
+		print(Bids)
 		local SortedBids = table.clone(SortAlgorithm:Mergesort(Bids))
 		local index = 1
 		while Iron_Farm.Supply > 0 and SortedBids[index] do
@@ -124,13 +155,16 @@ local function MainLoop(MarketPrice: number)
 		NewPriceParam = CalculateMarketPrice()
 	end
 	
-	if Iron_Farm.RGO_Fund >= 5000 then
+	if Iron_Farm.RGO_Fund-Iron_Farm.RGO_Factor*Iron_Farm.RGO_Cost_Per_LVL*2 >= 5000 then
 		Iron_Farm.RGO_Factor += 1
 		Iron_Farm.RGO_Fund -= 5000
 	end
 	
-	for i=1, #Bankrupt_Companies do
-		table.remove(Companies, table.find(Companies, Bankrupt_Companies[i]))
+	if Bankrupt_Companies[1] then
+		for i=#Bankrupt_Companies, 1, -1 do
+			print(Companies[i].Name,"Went Bankrupt on Step:", Steps)
+			table.remove(Companies, table.find(Companies, Bankrupt_Companies[i]))
+		end
 	end
 	table.clear(Bankrupt_Companies)
 	Steps += 1
