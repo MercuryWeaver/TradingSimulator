@@ -16,7 +16,6 @@ local Iron_Farm = {
 	RGO_Cost_Per_LVL = 75
 }
 
--- Create companies without passing the Companies table
 --MarketModule.CompanyClass:New("Black Ludwell")
 --MarketModule.CompanyClass:New("Long-Hair Kladweiss")
 --MarketModule.CompanyClass:New("Galatir")
